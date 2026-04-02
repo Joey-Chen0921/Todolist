@@ -1,0 +1,917 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MyTodo - 个人任务管理</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+</head>
+<body>
+    <div id="app">
+        <!-- 顶部导航栏 -->
+        <div class="navbar">
+            <div class="logo" @click="showSettings = true">📋 {{ appName }}</div>
+            <div class="nav-stats">
+                <span class="stat-badge">✓ {{ stats.completed }}/{{ stats.total }} 已完成</span>
+                <button class="btn-icon nav-settings-btn" @click="showSettings = true" title="设置">⚙️</button>
+            </div>
+        </div>
+
+        <!-- 工具栏 -->
+        <div class="toolbar">
+            <div class="search-container">
+                <input
+                    type="text"
+                    class="search-input"
+                    v-model="searchQuery"
+                    @keyup.enter="performSearch"
+                    placeholder="🔍 搜索任务..."
+                />
+                <button class="btn btn-search" @click="performSearch">搜索</button>
+                <button v-if="searchQuery" class="btn btn-clear" @click="clearSearch">清除</button>
+            </div>
+            <button class="btn btn-secondary" @click="showFilterMenu = !showFilterMenu">
+                🏷️ 筛选
+            </button>
+            <button class="btn btn-secondary" @click="showSortMenu = !showSortMenu">
+                排序: {{ getSortText() }}
+            </button>
+            <button class="btn btn-primary" @click="showTaskForm = true">
+                ➕ 新建任务
+            </button>
+        </div>
+
+        <!-- 筛选菜单 -->
+        <div class="dropdown-menu" v-if="showFilterMenu">
+            <div class="filter-group">
+                <label>状态：</label>
+                <select v-model="filters.status" @change="applyFilters">
+                    <option value="">全部</option>
+                    <option value="pending">进行中</option>
+                    <option value="completed">已完成</option>
+                </select>
+            </div>
+            <div class="filter-group">
+                <label>优先级：</label>
+                <select v-model="filters.priority" @change="applyFilters">
+                    <option value="">全部</option>
+                    <option value="high">高</option>
+                    <option value="medium">中</option>
+                    <option value="low">低</option>
+                </select>
+            </div>
+            <div class="filter-group">
+                <label>标签：</label>
+                <select v-model="filters.tag_id" @change="applyFilters">
+                    <option value="">全部</option>
+                    <option v-for="tag in tags" :key="tag.id" :value="tag.id">
+                        {{ tag.name }}
+                    </option>
+                </select>
+            </div>
+            <div class="filter-actions">
+                <button class="btn btn-primary" @click="applyFilters">应用筛选</button>
+                <button class="btn btn-secondary" @click="clearFilters">清除筛选</button>
+            </div>
+        </div>
+
+        <!-- 当前筛选状态指示器 -->
+        <div v-if="hasActiveFilters" class="active-filters">
+            <span class="filter-label">当前筛选：</span>
+            <span v-if="filters.status" class="filter-tag">
+                状态: {{ getStatusText(filters.status) }}
+                <button class="filter-tag-remove" @click="filters.status = ''; applyFilters()">×</button>
+            </span>
+            <span v-if="filters.priority" class="filter-tag">
+                优先级: {{ getPriorityText(filters.priority) }}
+                <button class="filter-tag-remove" @click="filters.priority = ''; applyFilters()">×</button>
+            </span>
+            <span v-if="filters.tag_id" class="filter-tag">
+                标签: {{ getTagName(filters.tag_id) }}
+                <button class="filter-tag-remove" @click="filters.tag_id = ''; applyFilters()">×</button>
+            </span>
+            <span v-if="searchQuery" class="filter-tag">
+                搜索: {{ searchQuery }}
+                <button class="filter-tag-remove" @click="clearSearch()">×</button>
+            </span>
+        </div>
+
+        <!-- 排序菜单 -->
+        <div class="dropdown-menu" v-if="showSortMenu">
+            <div class="sort-option" @click="applySort('created_at')">按创建时间</div>
+            <div class="sort-option" @click="applySort('deadline')">按截止日期</div>
+            <div class="sort-option" @click="applySort('priority')">按优先级</div>
+            <div class="sort-divider"></div>
+            <div class="sort-option" @click="toggleSortOrder">
+                {{ sortOrder === 'asc' ? '↑ 升序' : '↓ 降序' }}
+            </div>
+        </div>
+
+        <!-- 统计卡片 -->
+        <div class="stats-container">
+            <div class="stat-card" style="background: linear-gradient(135deg, #f6d365 0%, #fda085 100%);">
+                <div class="stat-number">{{ stats.total }}</div>
+                <div class="stat-label">总任务</div>
+            </div>
+            <div class="stat-card" style="background: linear-gradient(135deg, #84fab0 0%, #8fd3f4 100%);">
+                <div class="stat-number">{{ stats.completed }}</div>
+                <div class="stat-label">已完成</div>
+            </div>
+            <div class="stat-card" style="background: linear-gradient(135deg, #a18cd1 0%, #fbc2eb 100%);">
+                <div class="stat-number">{{ stats.pending }}</div>
+                <div class="stat-label">进行中</div>
+            </div>
+        </div>
+
+        <!-- 标签筛选 -->
+        <div class="tags-filter">
+            <span class="tags-label">标签：</span>
+            <span
+                v-for="tag in tags"
+                :key="tag.id"
+                class="tag-chip"
+                :style="{ backgroundColor: tag.color }"
+                @click="filterByTag(tag.id)"
+            >
+                {{ tag.name }}
+            </span>
+        </div>
+
+        <!-- 任务列表 -->
+        <div class="tasks-container">
+            <div class="tasks-header">
+                <h2>任务列表</h2>
+                <div class="task-count">{{ tasks.length }} 个任务</div>
+            </div>
+
+            <div class="task-list">
+                <div
+                    v-for="task in tasks"
+                    :key="task.id"
+                    class="task-card"
+                    :class="{ 'completed': task.status === 'completed' }"
+                    :style="{ borderLeftColor: getPriorityColor(task.priority) }"
+                >
+                    <div class="task-content">
+                        <input
+                            type="checkbox"
+                            class="task-checkbox"
+                            :checked="task.status === 'completed'"
+                            @change="toggleTaskStatus(task)"
+                        />
+                        <div class="task-info">
+                            <div class="task-title">{{ task.title }}</div>
+                            <div class="task-meta">
+                                <span class="task-priority" :style="{ color: getPriorityColor(task.priority) }">
+                                    🎯 {{ getPriorityText(task.priority) }}
+                                </span>
+                                <span v-for="tag in task.tags" :key="tag.id" class="task-tag">
+                                    🏷️ {{ tag.name }}
+                                </span>
+                                <span v-if="task.deadline" class="task-deadline">
+                                    📅 {{ formatDate(task.deadline) }}
+                                </span>
+                                <span v-if="task.attachment_count > 0" class="task-attachments task-attachments-clickable" @click="showAttachments(task)">
+                                    📎 {{ task.attachment_count }}个附件
+                                </span>
+                            </div>
+                        </div>
+                        <div class="task-actions">
+                            <button class="btn-icon" @click="editTask(task)">✏️</button>
+                            <button class="btn-icon" @click="deleteTask(task)">🗑️</button>
+                        </div>
+                    </div>
+                </div>
+
+                <div v-if="tasks.length === 0" class="empty-state">
+                    <p>暂无任务，点击"新建任务"开始使用</p>
+                </div>
+            </div>
+        </div>
+
+        <!-- 任务表单弹窗 -->
+        <div class="modal-overlay" v-if="showTaskForm">
+            <div class="modal">
+                <div class="modal-header">
+                    <h2>{{ modalTitle }}</h2>
+                    <button class="btn-close" @click="closeTaskForm">×</button>
+                </div>
+                <div class="modal-body">
+                    <div class="form-group">
+                        <label>标题 *</label>
+                        <input
+                            type="text"
+                            v-model="taskForm.title"
+                            placeholder="输入任务标题"
+                            class="form-input"
+                        />
+                    </div>
+                    <div class="form-group">
+                        <label>描述</label>
+                        <textarea
+                            v-model="taskForm.description"
+                            placeholder="输入任务描述（可选）"
+                            class="form-textarea"
+                        ></textarea>
+                    </div>
+                    <div class="form-group">
+                        <label>优先级 *</label>
+                        <select v-model="taskForm.priority" class="form-select">
+                            <option value="high">高</option>
+                            <option value="medium">中</option>
+                            <option value="low">低</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label>截止日期</label>
+                        <input
+                            type="date"
+                            v-model="taskForm.deadline"
+                            class="form-input"
+                        />
+                    </div>
+                    <div class="form-group">
+                        <label>标签</label>
+                        <div class="tags-select">
+                            <label v-for="tag in tags" :key="tag.id" class="tag-option">
+                                <input
+                                    type="checkbox"
+                                    :value="tag.id"
+                                    v-model="taskForm.tags"
+                                />
+                                <span class="tag-option-label" :style="{ backgroundColor: tag.color }">
+                                    {{ tag.name }}
+                                </span>
+                            </label>
+                        </div>
+                    </div>
+                    <div class="form-group" v-if="isEditing && currentTask && currentTask.attachments">
+                        <label>已有附件</label>
+                        <div class="attachments-list">
+                            <div
+                                v-for="attachment in currentTask.attachments"
+                                :key="attachment.id"
+                                class="attachment-item"
+                            >
+                                <span>{{ attachment.filename }}</span>
+                                <button class="btn-icon" @click="deleteAttachment(attachment.id)">🗑️</button>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label>上传附件（可多选）</label>
+                        <input
+                            type="file"
+                            @change="handleFileUpload"
+                            multiple
+                            class="form-input"
+                        />
+                        <div v-if="uploadingFiles.length > 0" class="selected-files">
+                            <span class="selected-files-label">已选择 {{ uploadingFiles.length }} 个文件：</span>
+                            <div v-for="(file, index) in uploadingFiles" :key="index" class="selected-file">
+                                <span class="selected-file-name">{{ file.name }}</span>
+                                <span class="selected-file-size">{{ formatFileSize(file.size) }}</span>
+                                <button class="btn-icon" @click="removeSelectedFile(index)">✕</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button class="btn btn-secondary" @click="closeTaskForm">取消</button>
+                    <button class="btn btn-primary" @click="saveTask">保存</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- 附件预览弹窗 -->
+        <div class="modal-overlay" v-if="showPreviewModal" @click.self="closePreview">
+            <div class="modal preview-modal">
+                <div class="modal-header">
+                    <h2>{{ previewAttachment.filename }}</h2>
+                    <button class="btn-close" @click="closePreview">×</button>
+                </div>
+                <div class="modal-body preview-body">
+                    <!-- 图片预览 -->
+                    <div v-if="previewType === 'image'" class="image-preview">
+                        <img :src="previewUrl" :alt="previewAttachment.filename" />
+                    </div>
+                    <!-- PDF预览 -->
+                    <div v-else-if="previewType === 'pdf'" class="pdf-preview">
+                        <iframe :src="previewUrl"></iframe>
+                    </div>
+                    <!-- 文本预览 -->
+                    <div v-else-if="previewType === 'text'" class="text-preview">
+                        <pre v-if="previewText">{{ previewText }}</pre>
+                        <p v-else class="loading-text">加载中...</p>
+                    </div>
+                    <!-- 不支持预览 -->
+                    <div v-else class="no-preview">
+                        <div class="no-preview-icon">📄</div>
+                        <p>此文件类型不支持预览</p>
+                        <p class="file-info">{{ formatFileSize(previewAttachment.file_size) }}</p>
+                        <button class="btn btn-primary" @click="downloadFile(previewAttachment.id)">
+                            ⬇️ 下载文件
+                        </button>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button class="btn btn-secondary" @click="closePreview">关闭</button>
+                    <button class="btn btn-primary" @click="downloadFile(previewAttachment.id)">
+                        ⬇️ 下载
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- 附件列表弹窗 -->
+        <div class="modal-overlay" v-if="showAttachmentsModal" @click.self="closeAttachmentsModal">
+            <div class="modal">
+                <div class="modal-header">
+                    <h2>附件列表 - {{ currentAttachmentsTask?.title }}</h2>
+                    <button class="btn-close" @click="closeAttachmentsModal">×</button>
+                </div>
+                <div class="modal-body">
+                    <div v-if="currentAttachments.length === 0" class="empty-attachments">
+                        <p>暂无附件</p>
+                    </div>
+                    <div v-else class="attachment-grid">
+                        <div
+                            v-for="attachment in currentAttachments"
+                            :key="attachment.id"
+                            class="attachment-card"
+                        >
+                            <div class="attachment-icon" @click="previewFile(attachment)">
+                                <span v-if="isImage(attachment.filename)">🖼️</span>
+                                <span v-else-if="isPdf(attachment.filename)">📕</span>
+                                <span v-else-if="isText(attachment.filename)">📝</span>
+                                <span v-else>📄</span>
+                            </div>
+                            <div class="attachment-info">
+                                <div class="attachment-name" :title="attachment.filename">
+                                    {{ attachment.filename }}
+                                </div>
+                                <div class="attachment-size">
+                                    {{ formatFileSize(attachment.file_size) }}
+                                </div>
+                            </div>
+                            <div class="attachment-actions">
+                                <button class="btn-icon" @click="previewFile(attachment)" title="预览">
+                                    👁️
+                                </button>
+                                <button class="btn-icon" @click="downloadFile(attachment.id)" title="下载">
+                                    ⬇️
+                                </button>
+                                <button class="btn-icon" @click="confirmDeleteAttachment(attachment.id)" title="删除">
+                                    🗑️
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button class="btn btn-secondary" @click="closeAttachmentsModal">关闭</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- 设置弹窗 -->
+        <div class="modal-overlay" v-if="showSettings" @click.self="showSettings = false">
+            <div class="modal settings-modal">
+                <div class="modal-header">
+                    <h2>⚙️ 设置</h2>
+                    <button class="btn-close" @click="showSettings = false">×</button>
+                </div>
+                <div class="modal-body">
+                    <div class="form-group">
+                        <label>应用名称</label>
+                        <div class="app-name-input">
+                            <input
+                                type="text"
+                                v-model="settingsForm.app_name"
+                                class="form-input"
+                                placeholder="输入应用名称"
+                                maxlength="30"
+                            />
+                            <span class="char-count">{{ settingsForm.app_name.length }}/30</span>
+                        </div>
+                        <p class="form-hint">应用名称将显示在导航栏和浏览器标签页中</p>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button class="btn btn-secondary" @click="showSettings = false">取消</button>
+                    <button class="btn btn-primary" @click="saveSettings">保存设置</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const { createApp } = Vue;
+
+        createApp({
+            data() {
+                return {
+                    tasks: [],
+                    tags: [],
+                    stats: {
+                        total: 0,
+                        completed: 0,
+                        pending: 0,
+                        completion_rate: 0
+                    },
+                    showTaskForm: false,
+                    isEditing: false,
+                    currentTask: null,
+                    taskForm: {
+                        title: '',
+                        description: '',
+                        priority: 'medium',
+                        deadline: '',
+                        tags: []
+                    },
+                    filters: {
+                        status: '',
+                        priority: '',
+                        tag_id: ''
+                    },
+                    searchQuery: '',
+                    sortBy: 'created_at',
+                    sortOrder: 'desc',
+                    showFilterMenu: false,
+                    showSortMenu: false,
+                    uploadingFiles: [],
+                    showPreviewModal: false,
+                    showAttachmentsModal: false,
+                    previewAttachment: {},
+                    previewUrl: '',
+                    previewType: '',
+                    previewText: '',
+                    currentAttachments: [],
+                    currentAttachmentsTask: null,
+                    showSettings: false,
+                    appName: 'MyTodo',
+                    settingsForm: {
+                        app_name: 'MyTodo'
+                    }
+                };
+            },
+            mounted() {
+                this.fetchTasks();
+                this.fetchTags();
+                this.fetchStats();
+                this.fetchSettings();
+            },
+            computed: {
+                modalTitle() {
+                    return this.isEditing ? '编辑任务' : '新建任务';
+                },
+                hasActiveFilters() {
+                    return this.filters.status || this.filters.priority || this.filters.tag_id || this.searchQuery;
+                }
+            },
+            methods: {
+                async fetchTasks() {
+                    try {
+                        const params = new URLSearchParams();
+                        if (this.filters.status) params.append('status', this.filters.status);
+                        if (this.filters.priority) params.append('priority', this.filters.priority);
+                        if (this.filters.tag_id) params.append('tag_id', this.filters.tag_id);
+                        if (this.searchQuery) params.append('search', this.searchQuery);
+                        params.append('sort_by', this.sortBy);
+                        params.append('order', this.sortOrder);
+
+                        const response = await fetch(`/api/tasks?${params}`);
+                        const result = await response.json();
+
+                        if (result.success) {
+                            this.tasks = result.data;
+                        }
+                    } catch (error) {
+                        console.error('Error fetching tasks:', error);
+                    }
+                },
+                async toggleTaskStatus(task) {
+                    const newStatus = task.status === 'completed' ? 'pending' : 'completed';
+
+                    try {
+                        const response = await fetch(`/api/tasks/${task.id}/status`, {
+                            method: 'PATCH',
+                            headers: {
+                                'Content-Type': 'application/json'
+                            },
+                            body: JSON.stringify({
+                                status: newStatus
+                            })
+                        });
+
+                        const result = await response.json();
+
+                        if (result.success) {
+                            this.fetchTasks();
+                            this.fetchStats();
+                        } else {
+                            alert(result.error || '更新失败');
+                        }
+                    } catch (error) {
+                        console.error('Error updating task status:', error);
+                        alert('更新失败');
+                    }
+                },
+                performSearch() {
+                    this.fetchTasks();
+                },
+                clearSearch() {
+                    this.searchQuery = '';
+                    this.fetchTasks();
+                },
+                applyFilters() {
+                    this.showFilterMenu = false;
+                    this.fetchTasks();
+                },
+                clearFilters() {
+                    this.filters.status = '';
+                    this.filters.priority = '';
+                    this.filters.tag_id = '';
+                    this.showFilterMenu = false;
+                    this.fetchTasks();
+                },
+                getStatusText(status) {
+                    const texts = { pending: '进行中', completed: '已完成' };
+                    return texts[status] || status;
+                },
+                getTagName(tagId) {
+                    const tag = this.tags.find(t => t.id === tagId);
+                    return tag ? tag.name : '未知';
+                },
+                async fetchTags() {
+                    try {
+                        const response = await fetch('/api/tags');
+                        const result = await response.json();
+
+                        if (result.success) {
+                            this.tags = result.data;
+                        }
+                    } catch (error) {
+                        console.error('Error fetching tags:', error);
+                    }
+                },
+                async fetchStats() {
+                    try {
+                        const response = await fetch('/api/stats');
+                        const result = await response.json();
+
+                        if (result.success) {
+                            this.stats = result.data;
+                        }
+                    } catch (error) {
+                        console.error('Error fetching stats:', error);
+                    }
+                },
+                async saveTask() {
+                    if (!this.taskForm.title) {
+                        alert('请输入任务标题');
+                        return;
+                    }
+
+                    try {
+                        const url = this.isEditing
+                            ? `/api/tasks/${this.currentTask.id}`
+                            : '/api/tasks';
+                        const method = this.isEditing ? 'PUT' : 'POST';
+
+                        const response = await fetch(url, {
+                            method: method,
+                            headers: {
+                                'Content-Type': 'application/json'
+                            },
+                            body: JSON.stringify({
+                                title: this.taskForm.title,
+                                description: this.taskForm.description,
+                                priority: this.taskForm.priority,
+                                deadline: this.taskForm.deadline,
+                                tags: this.taskForm.tags
+                            })
+                        });
+
+                        const result = await response.json();
+
+                        if (result.success) {
+                            // Upload attachments if any
+                            if (this.uploadingFiles.length > 0) {
+                                const taskId = this.isEditing
+                                    ? this.currentTask.id
+                                    : result.data.id;
+
+                                await this.uploadAttachments(taskId);
+                            }
+
+                            this.closeTaskForm();
+                            this.fetchTasks();
+                            this.fetchStats();
+                        } else {
+                            alert(result.error || '保存失败');
+                        }
+                    } catch (error) {
+                        console.error('Error saving task:', error);
+                        alert('保存失败');
+                    }
+                },
+                async toggleTaskStatus(task) {
+                    const newStatus = task.status === 'completed' ? 'pending' : 'completed';
+
+                    try {
+                        const response = await fetch(`/api/tasks/${task.id}/status`, {
+                            method: 'PATCH',
+                            headers: {
+                                'Content-Type': 'application/json'
+                            },
+                            body: JSON.stringify({
+                                status: newStatus
+                            })
+                        });
+
+                        const result = await response.json();
+
+                        if (result.success) {
+                            this.fetchTasks();
+                            this.fetchStats();
+                        } else {
+                            alert(result.error || '更新失败');
+                        }
+                    } catch (error) {
+                        console.error('Error updating task status:', error);
+                        alert('更新失败');
+                    }
+                },
+                async deleteTask(task) {
+                    if (!confirm('确定要删除这个任务吗？')) {
+                        return;
+                    }
+
+                    try {
+                        const response = await fetch(`/api/tasks/${task.id}`, {
+                            method: 'DELETE'
+                        });
+
+                        const result = await response.json();
+
+                        if (result.success) {
+                            this.fetchTasks();
+                            this.fetchStats();
+                        } else {
+                            alert(result.error || '删除失败');
+                        }
+                    } catch (error) {
+                        console.error('Error deleting task:', error);
+                        alert('删除失败');
+                    }
+                },
+                editTask(task) {
+                    this.isEditing = true;
+                    this.currentTask = task;
+                    this.taskForm = {
+                        title: task.title,
+                        description: task.description || '',
+                        priority: task.priority,
+                        deadline: task.deadline || '',
+                        tags: task.tags.map(tag => tag.id)
+                    };
+                    this.showTaskForm = true;
+                },
+                closeTaskForm() {
+                    this.showTaskForm = false;
+                    this.isEditing = false;
+                    this.currentTask = null;
+                    this.taskForm = {
+                        title: '',
+                        description: '',
+                        priority: 'medium',
+                        deadline: '',
+                        tags: []
+                    };
+                    this.uploadingFiles = [];
+                },
+                handleFileUpload(event) {
+                    const newFiles = Array.from(event.target.files);
+                    this.uploadingFiles = [...this.uploadingFiles, ...newFiles];
+                    event.target.value = '';
+                },
+                removeSelectedFile(index) {
+                    this.uploadingFiles.splice(index, 1);
+                },
+                async uploadAttachments(taskId) {
+                    for (const file of this.uploadingFiles) {
+                        const formData = new FormData();
+                        formData.append('file', file);
+
+                        try {
+                            const response = await fetch(`/api/tasks/${taskId}/attachments`, {
+                                method: 'POST',
+                                body: formData
+                            });
+
+                            const result = await response.json();
+
+                            if (!result.success) {
+                                console.error('Error uploading file:', result.error);
+                            }
+                        } catch (error) {
+                            console.error('Error uploading file:', error);
+                        }
+                    }
+                },
+                async deleteAttachment(attachmentId) {
+                    if (!confirm('确定要删除这个附件吗？')) {
+                        return;
+                    }
+
+                    try {
+                        const response = await fetch(`/api/attachments/${attachmentId}`, {
+                            method: 'DELETE'
+                        });
+
+                        const result = await response.json();
+
+                        if (result.success) {
+                            this.fetchTasks();
+                        } else {
+                            alert(result.error || '删除失败');
+                        }
+                    } catch (error) {
+                        console.error('Error deleting attachment:', error);
+                        alert('删除失败');
+                    }
+                },
+                filterByTag(tagId) {
+                    this.filters.tag_id = this.filters.tag_id === tagId ? '' : tagId;
+                    this.fetchTasks();
+                },
+                getSortText() {
+                    const texts = {
+                        created_at: '创建时间',
+                        deadline: '截止日期',
+                        priority: '优先级'
+                    };
+                    const text = texts[this.sortBy] || '创建时间';
+                    return text + (this.sortOrder === 'asc' ? ' ↑' : ' ↓');
+                },
+                applySort(field) {
+                    this.sortBy = field;
+                    this.showSortMenu = false;
+                    this.fetchTasks();
+                },
+                toggleSortOrder() {
+                    this.sortOrder = this.sortOrder === 'asc' ? 'desc' : 'asc';
+                    this.fetchTasks();
+                },
+                getPriorityColor(priority) {
+                    const colors = {
+                        high: '#e53e3e',
+                        medium: '#ecc94b',
+                        low: '#48bb78'
+                    };
+                    return colors[priority] || '#ccc';
+                },
+                getPriorityText(priority) {
+                    const texts = {
+                        high: '高',
+                        medium: '中',
+                        low: '低'
+                    };
+                    return texts[priority] || priority;
+                },
+                formatDate(dateString) {
+                    if (!dateString) return '';
+                    const date = new Date(dateString);
+                    return date.toLocaleDateString('zh-CN');
+                },
+                formatFileSize(bytes) {
+                    if (!bytes) return '0 B';
+                    const units = ['B', 'KB', 'MB', 'GB'];
+                    let i = 0;
+                    let size = bytes;
+                    while (size >= 1024 && i < units.length - 1) {
+                        size /= 1024;
+                        i++;
+                    }
+                    return `${size.toFixed(1)} ${units[i]}`;
+                },
+                isImage(filename) {
+                    const ext = filename.split('.').pop().toLowerCase();
+                    return ['jpg', 'jpeg', 'png', 'gif', 'webp'].includes(ext);
+                },
+                isPdf(filename) {
+                    return filename.toLowerCase().endsWith('.pdf');
+                },
+                isText(filename) {
+                    const ext = filename.split('.').pop().toLowerCase();
+                    return ['txt', 'md', 'csv'].includes(ext);
+                },
+                async showAttachments(task) {
+                    this.currentAttachmentsTask = task;
+                    try {
+                        const response = await fetch(`/api/tasks/${task.id}/attachments`);
+                        const result = await response.json();
+                        if (result.success) {
+                            this.currentAttachments = result.data;
+                        }
+                    } catch (error) {
+                        console.error('Error fetching attachments:', error);
+                    }
+                    this.showAttachmentsModal = true;
+                },
+                closeAttachmentsModal() {
+                    this.showAttachmentsModal = false;
+                    this.currentAttachments = [];
+                    this.currentAttachmentsTask = null;
+                },
+                async previewFile(attachment) {
+                    this.previewAttachment = attachment;
+                    this.previewUrl = '';
+                    this.previewText = '';
+
+                    const ext = attachment.filename.split('.').pop().toLowerCase();
+
+                    if (this.isImage(attachment.filename)) {
+                        this.previewType = 'image';
+                        this.previewUrl = `/api/attachments/${attachment.id}/preview`;
+                    } else if (this.isPdf(attachment.filename)) {
+                        this.previewType = 'pdf';
+                        this.previewUrl = `/api/attachments/${attachment.id}/preview`;
+                    } else if (this.isText(attachment.filename)) {
+                        this.previewType = 'text';
+                        try {
+                            const response = await fetch(`/api/attachments/${attachment.id}/preview`);
+                            this.previewText = await response.text();
+                        } catch (error) {
+                            console.error('Error loading text file:', error);
+                            this.previewText = '加载失败';
+                        }
+                    } else {
+                        this.previewType = 'other';
+                    }
+
+                    this.showPreviewModal = true;
+                },
+                closePreview() {
+                    this.showPreviewModal = false;
+                    this.previewAttachment = {};
+                    this.previewUrl = '';
+                    this.previewType = '';
+                    this.previewText = '';
+                },
+                downloadFile(attachmentId) {
+                    window.open(`/api/attachments/${attachmentId}/download`, '_blank');
+                },
+                async confirmDeleteAttachment(attachmentId) {
+                    if (!confirm('确定要删除这个附件吗？')) {
+                        return;
+                    }
+                    await this.deleteAttachment(attachmentId);
+                    if (this.currentAttachmentsTask) {
+                        this.showAttachments(this.currentAttachmentsTask);
+                    }
+                },
+                async fetchSettings() {
+                    try {
+                        const response = await fetch('/api/settings');
+                        const result = await response.json();
+                        if (result.success) {
+                            this.appName = result.data.app_name || 'MyTodo';
+                            this.settingsForm.app_name = this.appName;
+                            document.title = this.appName;
+                        }
+                    } catch (error) {
+                        console.error('Error fetching settings:', error);
+                    }
+                },
+                async saveSettings() {
+                    if (!this.settingsForm.app_name.trim()) {
+                        alert('应用名称不能为空');
+                        return;
+                    }
+                    try {
+                        const response = await fetch('/api/settings', {
+                            method: 'PUT',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ app_name: this.settingsForm.app_name.trim() })
+                        });
+                        const result = await response.json();
+                        if (result.success) {
+                            this.appName = result.data.app_name;
+                            document.title = this.appName;
+                            this.showSettings = false;
+                        } else {
+                            alert(result.error || '保存失败');
+                        }
+                    } catch (error) {
+                        console.error('Error saving settings:', error);
+                        alert('保存失败');
+                    }
+                }
+            }
+        }).mount('#app');
+    </script>
+</body>
+</html>
